@@ -37,6 +37,8 @@
     --tag-lang-bg: rgba(2, 132, 199, 0.1);
 
     --glass-bg: rgba(255, 255, 255, 0.8);
+    --glass-bg-clear: rgba(255, 255, 255, 0);
+    --border-clear: rgba(0, 0, 0, 0);
     --glass-border: rgba(0, 0, 0, 0.05);
 
     --contact-surface: var(--surface-0);
@@ -107,6 +109,8 @@
     --tag-lang-bg: rgba(56, 189, 248, 0.1);
 
     --glass-bg: rgba(17, 24, 39, 0.8);
+    --glass-bg-clear: rgba(17, 24, 39, 0);
+    --border-clear: rgba(255, 255, 255, 0);
     --glass-border: rgba(255, 255, 255, 0.05);
 
 }
@@ -182,16 +186,21 @@ section {
     right: 0;
     z-index: 1000;
     padding: var(--space-4) 0;
-    background: transparent;
-    transition: all var(--transition-base);
+    background-color: var(--glass-bg-clear);
+    border-bottom: 1px solid var(--border-clear);
+    transition: padding var(--transition-base),
+                background-color var(--transition-base),
+                border-color var(--transition-base),
+                backdrop-filter var(--transition-base),
+                -webkit-backdrop-filter var(--transition-base);
 }
 
 .navbar.scrolled {
     padding: var(--space-2) 0;
-    background: var(--glass-bg);
+    background-color: var(--glass-bg);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
-    border-bottom: 1px solid var(--border);
+    border-bottom-color: var(--border);
 }
 
 .nav-container {
