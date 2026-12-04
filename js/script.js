@@ -252,16 +252,61 @@ function initNav() {
     const navMenu = document.getElementById('nav-menu');
     const navLinks = document.querySelectorAll('.nav-link');
     const sections = document.querySelectorAll('section');
+    const navGlass = navbar?.querySelector('.nav-glass');
+    const glassTap = document.getElementById('nav-glass-tap');
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    // Scroll effect
-    window.addEventListener('scroll', () => {
-        if (window.scrollY > 50) {
-            navbar.classList.add('scrolled');
-        } else {
-            navbar.classList.remove('scrolled');
-        }
+    let scrollRafPending = false;
+    let activeTapAnim = null;
+
+    // Scroll effect (rAF throttled)
+    function syncNavbarScroll() {
+        scrollRafPending = false;
+        navbar.classList.toggle('scrolled', window.scrollY > 50);
         updateActiveLink();
-    });
+    }
+
+    function scheduleNavbarScroll() {
+        if (!scrollRafPending) {
+            scrollRafPending = true;
+            requestAnimationFrame(syncNavbarScroll);
+        }
+    }
+
+    window.addEventListener('scroll', scheduleNavbarScroll, { passive: true });
+    syncNavbarScroll();
+
+    // Touch & click caustic tap shimmer (PC & Mobile)
+    if (navGlass && glassTap && !prefersReducedMotion) {
+        navbar.addEventListener('pointerdown', (e) => {
+            if (!navbar.classList.contains('scrolled')) return;
+            const rect = navGlass.getBoundingClientRect();
+            const tapX = e.clientX - rect.left;
+            const tapY = e.clientY - rect.top;
+            if (tapX < 0 || tapX > rect.width || tapY < -12 || tapY > rect.height + 12) return;
+
+            if (activeTapAnim) {
+                activeTapAnim.cancel();
+            }
+            activeTapAnim = glassTap.animate(
+                [
+                    {
+                        opacity: 0.65,
+                        transform: `translate3d(${tapX.toFixed(1)}px, ${tapY.toFixed(1)}px, 0) translate(-50%, -50%) scale(0.35)`
+                    },
+                    {
+                        opacity: 0,
+                        transform: `translate3d(${tapX.toFixed(1)}px, ${tapY.toFixed(1)}px, 0) translate(-50%, -50%) scale(1.55)`
+                    }
+                ],
+                {
+                    duration: 460,
+                    easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                    fill: 'forwards'
+                }
+            );
+        }, { passive: true });
+    }
 
     // Mobile menu toggle
     hamburger.addEventListener('click', () => {
@@ -309,20 +354,48 @@ function initNav() {
 function initScrollReveal() {
     const reveals = document.querySelectorAll('.reveal');
     const skillBars = document.querySelectorAll('.skill-bar-fill');
+    const timeline = document.querySelector('.timeline');
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    function clearRevealDelay(target, delayMs) {
+        let cleared = false;
+        const cleanup = () => {
+            if (cleared) return;
+            cleared = true;
+            target.style.transitionDelay = '';
+            target.classList.add('reveal-settled');
+            target.removeEventListener('transitionend', onTransitionEnd);
+        };
+        const onTransitionEnd = (e) => {
+            if (e.target === target && e.propertyName === 'opacity') {
+                cleanup();
+            }
+        };
+        target.addEventListener('transitionend', onTransitionEnd);
+        setTimeout(cleanup, 850 + delayMs);
+    }
 
     const observer = new IntersectionObserver((entries) => {
-        entries.forEach(entry => {
-            if (entry.isIntersecting) {
-                entry.target.classList.add('active');
+        const newlyVisible = entries
+            .filter(entry => entry.isIntersecting && !entry.target.classList.contains('active'))
+            .map(entry => entry.target);
 
-                // If it's a skill bar container, animate the bars inside
-                if (entry.target.classList.contains('skill-category')) {
-                    const bars = entry.target.querySelectorAll('.skill-bar-fill');
-                    bars.forEach(bar => {
-                        const width = bar.getAttribute('data-width');
-                        bar.style.transform = `scaleX(${parseInt(width) / 100})`;
-                    });
-                }
+        newlyVisible.forEach((target, batchIndex) => {
+            const delayMs = prefersReducedMotion ? 0 : Math.min(batchIndex, 4) * 85;
+            if (delayMs > 0) {
+                target.style.transitionDelay = `${delayMs}ms`;
+            }
+            clearRevealDelay(target, delayMs);
+            target.classList.add('active');
+
+            // If it's a skill bar container, animate the bars inside in a waterfall
+            if (target.classList.contains('skill-category')) {
+                const bars = target.querySelectorAll('.skill-bar-fill');
+                bars.forEach((bar, barIndex) => {
+                    const width = bar.getAttribute('data-width');
+                    bar.style.transitionDelay = prefersReducedMotion ? '0ms' : `${barIndex * 70}ms`;
+                    bar.style.transform = `scaleX(${parseInt(width, 10) / 100})`;
+                });
             }
         });
     }, {
@@ -336,6 +409,43 @@ function initScrollReveal() {
     skillBars.forEach(bar => {
         bar.style.transform = 'scaleX(0)';
     });
+
+    // Progressive timeline accent rail synced with scroll
+    if (timeline) {
+        const timelineItems = Array.from(timeline.querySelectorAll('.timeline-item'));
+        if (prefersReducedMotion) {
+            timeline.style.setProperty('--timeline-progress', '1');
+            timelineItems.forEach(item => item.classList.add('timeline-reached'));
+        } else {
+            let rafPending = false;
+            const updateTimelineProgress = () => {
+                rafPending = false;
+                const rect = timeline.getBoundingClientRect();
+                const triggerY = window.innerHeight * 0.72;
+                const progress = rect.height > 0
+                    ? Math.max(0, Math.min(1, (triggerY - rect.top) / rect.height))
+                    : 0;
+                timeline.style.setProperty('--timeline-progress', progress.toFixed(4));
+
+                const railBottomY = rect.top + progress * rect.height;
+                timelineItems.forEach((item) => {
+                    const marker = item.querySelector('.timeline-marker');
+                    if (!marker) return;
+                    const markerCenterY = marker.getBoundingClientRect().top + marker.offsetHeight / 2;
+                    item.classList.toggle('timeline-reached', progress > 0 && markerCenterY <= railBottomY + 2);
+                });
+            };
+            const scheduleTimelineUpdate = () => {
+                if (!rafPending) {
+                    rafPending = true;
+                    requestAnimationFrame(updateTimelineProgress);
+                }
+            };
+            window.addEventListener('scroll', scheduleTimelineUpdate, { passive: true });
+            window.addEventListener('resize', scheduleTimelineUpdate, { passive: true });
+            updateTimelineProgress();
+        }
+    }
 }
 
 /* --- Contact Form (Input CTA + Formspree AJAX) --- */
@@ -354,26 +464,82 @@ function initForm() {
         return;
     }
 
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let stageTimer = null;
+    let stageToken = 0;
+
     function updateCtaButton() {
         const hasInput = !!ctaInput.value.trim();
         ctaSend.classList.toggle('contact-send-btn-hidden', !hasInput);
         ctaClick.classList.toggle('contact-cta-click-text-hidden', hasInput);
     }
 
-    function showForm() {
-        if (!ctaInput.value.trim()) return;
-
-        stage1.classList.add('hidden');
-        formWrapper.classList.add('active');
-        messageInput.value = ctaInput.value;
-        requestAnimationFrame(() => messageInput.focus());
+    function setStageVisible(el, visible) {
+        if (el === stage1) {
+            el.classList.toggle('hidden', !visible);
+        } else {
+            el.classList.toggle('active', visible);
+        }
     }
 
-    function showCta(message = '') {
-        formWrapper.classList.remove('active');
-        ctaInput.value = message;
-        updateCtaButton();
-        stage1.classList.remove('hidden');
+    function switchContactStage(outgoing, incoming, onSwap, onShown) {
+        clearTimeout(stageTimer);
+        const token = ++stageToken;
+
+        stage1.classList.remove('is-leaving', 'is-entering');
+        formWrapper.classList.remove('is-leaving', 'is-entering');
+
+        if (prefersReducedMotion) {
+            setStageVisible(outgoing, false);
+            onSwap?.();
+            setStageVisible(incoming, true);
+            onShown?.();
+            return;
+        }
+
+        outgoing.classList.add('is-leaving');
+        stageTimer = setTimeout(() => {
+            if (token !== stageToken) return;
+            outgoing.classList.remove('is-leaving');
+            setStageVisible(outgoing, false);
+
+            onSwap?.();
+
+            setStageVisible(incoming, true);
+            incoming.classList.add('is-entering');
+            void incoming.offsetWidth;
+            incoming.classList.remove('is-entering');
+
+            onShown?.();
+        }, 240);
+    }
+
+    function showForm() {
+        if (!ctaInput.value.trim()) return;
+        switchContactStage(
+            stage1,
+            formWrapper,
+            () => {
+                messageInput.value = ctaInput.value;
+            },
+            () => requestAnimationFrame(() => messageInput.focus({ preventScroll: true }))
+        );
+    }
+
+    function showCta(message = '', shouldFocus = false) {
+        switchContactStage(
+            formWrapper,
+            stage1,
+            () => {
+                ctaInput.value = message;
+                updateCtaButton();
+            },
+            () => {
+                if (shouldFocus) {
+                    requestAnimationFrame(() => ctaInput.focus({ preventScroll: true }));
+                }
+            }
+        );
     }
 
     ctaInput.addEventListener('input', updateCtaButton);
@@ -384,7 +550,7 @@ function initForm() {
         }
     });
     ctaSend.addEventListener('click', showForm);
-    backButton.addEventListener('click', () => showCta(messageInput.value));
+    backButton.addEventListener('click', () => showCta(messageInput.value, true));
 
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -762,9 +928,13 @@ function initPeekingBot() {
     }
 
     // Entrance animation
-    setTimeout(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         bot.classList.add('visible');
-    }, 600);
+    } else {
+        setTimeout(() => {
+            bot.classList.add('visible');
+        }, 600);
+    }
 
     /** Parse Retry-After header (seconds or HTTP-date) and return human-readable suffix. */
     function parseRetryAfter(header) {
@@ -860,7 +1030,7 @@ function initPeekingBot() {
 
     function appendMessage(text, className, id = null) {
         const msgDiv = document.createElement('div');
-        msgDiv.className = `message ${className}`;
+        msgDiv.className = `message ${className} message-enter`;
 
         if (className === 'system-message') {
             // Assistant replies may contain Markdown — parse then sanitize before inserting
@@ -903,7 +1073,7 @@ function initPeekingBot() {
     function showTypingIndicator() {
         const id = 'typing-' + Date.now();
         const msgDiv = document.createElement('div');
-        msgDiv.className = 'message system-message';
+        msgDiv.className = 'message system-message message-enter';
         msgDiv.id = id;
 
         msgDiv.innerHTML = `
