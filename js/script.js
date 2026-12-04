@@ -6,51 +6,243 @@
 */
 
 document.addEventListener('DOMContentLoaded', () => {
-    initTheme();
+    const themeWaveState = {
+        active: false,
+        oldTheme: 'light',
+        newTheme: 'light',
+        originX: 0,
+        originY: 0,
+        endRadius: 0,
+        animation: null
+    };
+
+    initTheme(themeWaveState);
     initNav();
     initScrollReveal();
     initForm();
-    initGenerativeCanvas();
+    initGenerativeCanvas(themeWaveState);
     initPeekingBot();
 });
 
 /* --- Theme Toggle --- */
-function initTheme() {
+function initTheme(themeWaveState) {
     const themeToggle = document.getElementById('theme-toggle');
     const html = document.documentElement;
     const sunIcon = document.querySelector('.sun-icon');
     const moonIcon = document.querySelector('.moon-icon');
 
-    // Check saved theme or system preference
-    const savedTheme = localStorage.getItem('theme');
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (!themeToggle || !sunIcon || !moonIcon) return;
 
-    if (savedTheme === 'dark') {
-        setTheme('dark');
-    } else {
-        setTheme('light');
-    }
+    const THEME_WAVE_DURATION_MS = 650;
+    const THEME_WAVE_EASING = 'cubic-bezier(0.76, 0, 0.24, 1)';
+    let activeThemeTransition = null;
+    let activeThemeAnimations = [];
 
-    themeToggle.addEventListener('click', () => {
-        const currentTheme = html.getAttribute('data-theme');
-        setTheme(currentTheme === 'dark' ? 'light' : 'dark');
-    });
-
-    function setTheme(theme) {
+    function applyTheme(theme) {
+        const isDark = theme === 'dark';
         html.setAttribute('data-theme', theme);
         localStorage.setItem('theme', theme);
 
-        if (theme === 'dark') {
-            sunIcon.style.display = 'block';
-            moonIcon.style.display = 'none';
-        } else {
-            sunIcon.style.display = 'none';
-            moonIcon.style.display = 'block';
-        }
+        sunIcon.style.display = isDark ? 'block' : 'none';
+        moonIcon.style.display = isDark ? 'none' : 'block';
+        themeToggle.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+        themeToggle.setAttribute('aria-pressed', String(isDark));
 
         // Dispatch event for canvas to update colors
         window.dispatchEvent(new Event('themeChanged'));
     }
+
+    function getToggleOrigin() {
+        const rect = themeToggle.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) {
+            return null;
+        }
+        return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2
+        };
+    }
+
+    function clearTransitionState(transition) {
+        if (activeThemeTransition !== transition) return;
+        activeThemeTransition = null;
+        activeThemeAnimations = [];
+        themeWaveState.active = false;
+        themeWaveState.animation = null;
+        html.classList.remove('theme-transitioning', 'vt-hero', 'vt-chat-open');
+    }
+
+    function getHeroWaveTargets(originX, originY) {
+        const heroSection = document.getElementById('home');
+        const heroCanvas = document.getElementById('hero-canvas');
+        const navMenu = document.getElementById('nav-menu');
+        const heroRect = heroSection?.getBoundingClientRect();
+        const canvasRect = heroCanvas?.getBoundingClientRect();
+        const supportsMaskAnim = typeof CSS !== 'undefined'
+            && typeof CSS.registerProperty === 'function'
+            && CSS.supports('mask-image', 'radial-gradient(circle, transparent 0px, #000 0px)');
+
+        const useHeroSplit = Boolean(
+            supportsMaskAnim
+            && heroRect && heroRect.bottom > 0 && heroRect.top < window.innerHeight
+            && canvasRect && canvasRect.width > 0 && canvasRect.height > 0
+            && !navMenu?.classList.contains('active')
+        );
+
+        const waveTargets = [{ pseudo: 'root', ox: originX, oy: originY, masked: false }];
+        const isChatOpen = document.body.classList.contains('chat-open');
+
+        if (!useHeroSplit) {
+            return { useHeroSplit: false, isChatOpen: false, waveTargets };
+        }
+
+        const overlayCandidates = [
+            { el: document.querySelector('.hero-content'), pseudo: 'hero-content' },
+            { el: document.getElementById('navbar'), pseudo: 'hero-navbar' },
+            isChatOpen
+                ? { el: document.getElementById('chat-panel'), pseudo: 'hero-chat' }
+                : { el: document.getElementById('peeking-bot'), pseudo: 'hero-bot' }
+        ];
+
+        for (const { el, pseudo } of overlayCandidates) {
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) continue;
+            waveTargets.push({
+                pseudo,
+                ox: originX - r.left,
+                oy: originY - r.top,
+                masked: true
+            });
+        }
+
+        return { useHeroSplit: true, isChatOpen, waveTargets };
+    }
+
+    async function toggleThemeWithWave() {
+        const currentTheme = html.getAttribute('data-theme') || 'light';
+        const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
+        const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        if (prefersReducedMotion || typeof document.startViewTransition !== 'function') {
+            applyTheme(nextTheme);
+            return;
+        }
+
+        const origin = getToggleOrigin();
+        if (!origin) {
+            applyTheme(nextTheme);
+            return;
+        }
+
+        for (const anim of activeThemeAnimations) {
+            anim.cancel();
+        }
+        activeThemeAnimations = [];
+        themeWaveState.active = false;
+        themeWaveState.animation = null;
+
+        if (activeThemeTransition && typeof activeThemeTransition.skipTransition === 'function') {
+            activeThemeTransition.skipTransition();
+        }
+
+        const { x, y } = origin;
+        const endRadius = Math.hypot(
+            Math.max(x, window.innerWidth - x),
+            Math.max(y, window.innerHeight - y)
+        );
+        const { useHeroSplit, isChatOpen, waveTargets } = getHeroWaveTargets(x, y);
+
+        if (useHeroSplit) {
+            themeWaveState.active = true;
+            themeWaveState.oldTheme = currentTheme;
+            themeWaveState.newTheme = nextTheme;
+            themeWaveState.originX = x;
+            themeWaveState.originY = y;
+            themeWaveState.endRadius = endRadius;
+            themeWaveState.animation = null;
+        }
+
+        html.classList.add('theme-transitioning');
+        html.classList.toggle('vt-hero', useHeroSplit);
+        html.classList.toggle('vt-chat-open', useHeroSplit && isChatOpen);
+
+        let transition;
+        try {
+            transition = document.startViewTransition(() => {
+                applyTheme(nextTheme);
+            });
+        } catch (err) {
+            themeWaveState.active = false;
+            themeWaveState.animation = null;
+            html.classList.remove('theme-transitioning', 'vt-hero', 'vt-chat-open');
+            if (html.getAttribute('data-theme') !== nextTheme) {
+                applyTheme(nextTheme);
+            }
+            return;
+        }
+
+        activeThemeTransition = transition;
+
+        transition.finished
+            .catch(() => {})
+            .finally(() => clearTransitionState(transition));
+
+        try {
+            await transition.ready;
+            if (activeThemeTransition !== transition) return;
+
+            const animOptions = {
+                duration: THEME_WAVE_DURATION_MS,
+                easing: THEME_WAVE_EASING,
+                fill: 'forwards'
+            };
+
+            const spawnedAnimations = [];
+            for (const target of waveTargets) {
+                const revealAnim = document.documentElement.animate(
+                    {
+                        clipPath: [
+                            `circle(0px at ${target.ox}px ${target.oy}px)`,
+                            `circle(${endRadius}px at ${target.ox}px ${target.oy}px)`
+                        ]
+                    },
+                    { ...animOptions, pseudoElement: `::view-transition-new(${target.pseudo})` }
+                );
+                spawnedAnimations.push(revealAnim);
+
+                if (target.pseudo === 'root' && useHeroSplit) {
+                    themeWaveState.animation = revealAnim;
+                }
+
+                if (target.masked) {
+                    const maskAnim = document.documentElement.animate(
+                        [
+                            { '--vt-r': '0px', '--vt-ox': `${target.ox}px`, '--vt-oy': `${target.oy}px` },
+                            { '--vt-r': `${endRadius}px`, '--vt-ox': `${target.ox}px`, '--vt-oy': `${target.oy}px` }
+                        ],
+                        { ...animOptions, pseudoElement: `::view-transition-old(${target.pseudo})` }
+                    );
+                    spawnedAnimations.push(maskAnim);
+                }
+            }
+
+            activeThemeAnimations = spawnedAnimations;
+        } catch (err) {
+            clearTransitionState(transition);
+        }
+    }
+
+    // Check saved theme or system preference
+    const savedTheme = localStorage.getItem('theme');
+
+    if (savedTheme === 'dark') {
+        applyTheme('dark');
+    } else {
+        applyTheme('light');
+    }
+
+    themeToggle.addEventListener('click', toggleThemeWithWave);
 }
 
 /* --- Navigation & Mobile Menu --- */
@@ -225,7 +417,7 @@ function initForm() {
 }
 
 /* --- Generative Canvas (Synaptic Flow) --- */
-function initGenerativeCanvas() {
+function initGenerativeCanvas(themeWaveState) {
     const canvas = document.getElementById('hero-canvas');
     if (!canvas) return;
 
@@ -234,26 +426,136 @@ function initGenerativeCanvas() {
         return;
     }
 
+    const heroSection = document.getElementById('home');
     const ctx = canvas.getContext('2d');
     let width, height;
     let particles = [];
     let animationId;
 
-    // Theme colors
-    let config = {
-        bg: '#0a0e17',
-        particleCount: window.innerWidth < 768 ? 60 : 120,
-        colors: ['#6ee7b7', '#38bdf8', '#059669']
+    const CANVAS_PALETTES = {
+        dark: {
+            bg: '#0a0e17',
+            particles: ['rgba(110, 231, 183, 0.4)', 'rgba(56, 189, 248, 0.4)'],
+            connectionRgb: '110, 231, 183'
+        },
+        light: {
+            bg: '#f8f9fc',
+            particles: ['rgba(5, 150, 105, 0.3)', 'rgba(2, 132, 199, 0.3)'],
+            connectionRgb: '5, 150, 105'
+        }
     };
 
+    let config = {
+        bg: CANVAS_PALETTES.dark.bg,
+        particleCount: window.innerWidth < 768 ? 60 : 120,
+        colors: CANVAS_PALETTES.dark.particles
+    };
+
+    function getActiveTheme() {
+        return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    }
+
+    function isHeroVisible() {
+        if (!heroSection) return window.scrollY <= height;
+        const rect = heroSection.getBoundingClientRect();
+        return rect.bottom > 0 && rect.top < window.innerHeight;
+    }
+
+    function drawConnections(palette) {
+        for (let a = 0; a < particles.length; a++) {
+            for (let b = a + 1; b < particles.length; b++) {
+                let dx = particles[a].x - particles[b].x;
+                let dy = particles[a].y - particles[b].y;
+                let distance = dx * dx + dy * dy;
+
+                if (distance < 12000) {
+                    let opacity = 1 - (distance / 12000);
+                    ctx.beginPath();
+                    ctx.strokeStyle = `rgba(${palette.connectionRgb}, ${opacity * 0.15})`;
+                    ctx.lineWidth = 1;
+                    ctx.moveTo(particles[a].x, particles[a].y);
+                    ctx.lineTo(particles[b].x, particles[b].y);
+                    ctx.stroke();
+                }
+            }
+        }
+    }
+
+    function drawGraphForTheme(theme) {
+        const palette = CANVAS_PALETTES[theme] || CANVAS_PALETTES.light;
+        for (let i = 0; i < particles.length; i++) {
+            particles[i].draw(palette.particles);
+        }
+        drawConnections(palette);
+    }
+
+    function drawWaveFrame() {
+        const { oldTheme, newTheme, originX, originY, endRadius, animation } = themeWaveState;
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) {
+            drawGraphForTheme(newTheme);
+            return;
+        }
+
+        const rawProgress = animation?.effect?.getComputedTiming?.().progress;
+        const progress = typeof rawProgress === 'number' ? Math.max(0, Math.min(1, rawProgress)) : 0;
+        const radius = progress * endRadius;
+
+        const scaleX = width / rect.width;
+        const scaleY = height / rect.height;
+        const cx = (originX - rect.left) * scaleX;
+        const cy = (originY - rect.top) * scaleY;
+        const rx = radius * scaleX;
+        const ry = radius * scaleY;
+
+        ctx.clearRect(0, 0, width, height);
+
+        if (progress < 1) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, 0, width, height);
+            if (rx > 0 && ry > 0) {
+                ctx.moveTo(cx + rx, cy);
+                ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2, true);
+            }
+            ctx.clip('evenodd');
+            drawGraphForTheme(oldTheme);
+            ctx.restore();
+        }
+
+        if (rx > 0 && ry > 0) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+            ctx.clip();
+            drawGraphForTheme(newTheme);
+            ctx.restore();
+        }
+    }
+
+    function renderFrame() {
+        if (!width || !height) return;
+
+        if (themeWaveState?.active) {
+            drawWaveFrame();
+            return;
+        }
+
+        ctx.clearRect(0, 0, width, height);
+        drawGraphForTheme(getActiveTheme());
+    }
+
     function updateColors() {
-        const theme = document.documentElement.getAttribute('data-theme');
-        if (theme === 'dark') {
-            config.bg = '#0a0e17';
-            config.colors = ['rgba(110, 231, 183, 0.4)', 'rgba(56, 189, 248, 0.4)'];
-        } else {
-            config.bg = '#f8f9fc';
-            config.colors = ['rgba(5, 150, 105, 0.3)', 'rgba(2, 132, 199, 0.3)'];
+        const palette = CANVAS_PALETTES[getActiveTheme()];
+        config.bg = palette.bg;
+        config.colors = palette.particles;
+
+        for (let i = 0; i < particles.length; i++) {
+            particles[i].color = config.colors[particles[i].colorIndex % config.colors.length];
+        }
+
+        if (isHeroVisible()) {
+            renderFrame();
         }
     }
 
@@ -288,14 +590,18 @@ function initGenerativeCanvas() {
             this.baseX = this.x;
             this.baseY = this.y;
             this.size = Math.random() * 2 + 1;
-            this.color = config.colors[Math.floor(Math.random() * config.colors.length)];
+            this.colorIndex = Math.floor(Math.random() * config.colors.length);
+            this.color = config.colors[this.colorIndex];
             this.density = (Math.random() * 30) + 1;
         }
 
-        draw() {
+        draw(paletteColors) {
+            const fillColor = paletteColors
+                ? paletteColors[this.colorIndex % paletteColors.length]
+                : this.color;
             ctx.beginPath();
             ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
-            ctx.fillStyle = this.color;
+            ctx.fillStyle = fillColor;
             ctx.fill();
         }
 
@@ -337,44 +643,16 @@ function initGenerativeCanvas() {
         }
     }
 
-    function drawConnections() {
-        for (let a = 0; a < particles.length; a++) {
-            for (let b = a; b < particles.length; b++) {
-                let dx = particles[a].x - particles[b].x;
-                let dy = particles[a].y - particles[b].y;
-                let distance = dx * dx + dy * dy;
-
-                if (distance < 12000) {
-                    let opacity = 1 - (distance / 12000);
-                    ctx.beginPath();
-                    const theme = document.documentElement.getAttribute('data-theme');
-                    if (theme === 'dark') {
-                        ctx.strokeStyle = `rgba(110, 231, 183, ${opacity * 0.15})`;
-                    } else {
-                        ctx.strokeStyle = `rgba(5, 150, 105, ${opacity * 0.15})`;
-                    }
-                    ctx.lineWidth = 1;
-                    ctx.moveTo(particles[a].x, particles[a].y);
-                    ctx.lineTo(particles[b].x, particles[b].y);
-                    ctx.stroke();
-                }
-            }
-        }
-    }
-
     function animate() {
         animationId = requestAnimationFrame(animate);
 
         // Stop animation if hero is out of view
-        if (window.scrollY > height) return;
-
-        ctx.clearRect(0, 0, width, height);
+        if (!isHeroVisible()) return;
 
         for (let i = 0; i < particles.length; i++) {
             particles[i].update();
-            particles[i].draw();
         }
-        drawConnections();
+        renderFrame();
     }
 
     window.addEventListener('resize', () => {
